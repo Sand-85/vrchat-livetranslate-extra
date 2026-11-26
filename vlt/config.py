@@ -201,6 +201,64 @@ def _opt_int(value) -> int | None:
         return None
 
 
+_VOICE_PARAM_RANGE = (0.5, 2.0)
+
+
+def _voice_params(raw: Any, *, key: str = "text_input.tts.voice_params") -> dict[str, dict]:
+    """解析「每条音色自己的语速/音高」。
+
+    形状：`{<voice id 或显示名>: {rate: 0.85, pitch: 1.0}}`。只认这两个键，数值夹到 0.5~2.0
+    （越界 = 手写笔误：留一行痕后夹取，不让程序起不来）。整段坏掉（不是映射）只记一次。
+    """
+    if raw is None or raw == "":
+        return {}
+    if not isinstance(raw, dict):
+        print(f"[config] ⚠️ {key} 不是映射，已忽略：{raw!r}")
+        return {}
+    out: dict[str, dict] = {}
+    lo, hi = _VOICE_PARAM_RANGE
+    for voice, spec in raw.items():
+        if not isinstance(voice, str) or not voice.strip() or not isinstance(spec, dict):
+            print(f"[config] ⚠️ {key} 的条目形状不对，已忽略：{voice!r} → {spec!r}")
+            continue
+        item: dict[str, float] = {}
+        for name in ("rate", "pitch"):
+            if name not in spec:
+                continue
+            try:
+                val = float(spec[name])
+            except (TypeError, ValueError):
+                print(f"[config] ⚠️ {key}.{voice}.{name} 不是数字，已忽略：{spec[name]!r}")
+                continue
+            if not math.isfinite(val):
+                continue
+            if not lo <= val <= hi:
+                print(f"[config] ⚠️ {key}.{voice}.{name}={val} 超出 {lo}~{hi}，已夹取")
+                val = max(lo, min(hi, val))
+            item[name] = val
+        if item:
+            out[voice.strip()] = item
+    return out
+
+
+def voice_tts_overrides(tts_cfg: dict) -> dict[str, float]:
+    """按**当前音色**取它自己的 rate/pitch 覆盖。
+
+    没登记的音色一律回空 dict → 调用方沿用全局 `speech_rate` / `pitch`，
+    行为与引入本功能之前完全一致（老配置不用改）。
+    """
+    if not isinstance(tts_cfg, dict):
+        return {}
+    table = tts_cfg.get("voice_params")
+    if not isinstance(table, dict) or not table:
+        return {}
+    voice = str(tts_cfg.get("voice") or "").strip()
+    if not voice:
+        return {}
+    item = table.get(voice)
+    return dict(item) if isinstance(item, dict) else {}
+
+
 def _opt_float(value, default: float, *, key: str) -> float | None:
     """快封句的「文字静默」阈值：`None`/空串 = **用户明确关掉**（回 `None`）；非法值 → 留痕 + 回落默认值。
 
@@ -563,6 +621,10 @@ def load_config(path: str | Path | None = None, api_key: str | None = None,
                 # 音高（仅 Qwen-Audio-TTS 生效）：1 = 默认；0.95 约降半音（实测能压掉一点刺耳）
                 "pitch": _opt_float((raw_textin.get("tts") or {}).get("pitch"), 1.0,
                                     key="text_input.tts.pitch"),
+                # 每条音色自己的语速/音高：切音色时不该把上一条的档位带过去。
+                # 形状：{<voice id 或显示名>: {rate: 0.85, pitch: 1.0}}；只在**合成本句**时覆盖全局值，
+                # 不改配置里那份全局 speech_rate/pitch（那是"没登记的音色"的默认档）。
+                "voice_params": _voice_params((raw_textin.get("tts") or {}).get("voice_params")),
                 # 通联开关音：每句话开头 / 结尾各播一小段音效（只作用于 TTS 出声：
                 # 打字腿 + 语音腿 B 模式；A 模式是实时模型自带音频，不播）。留空 = 不播。
                 "open_sfx": str((raw_textin.get("tts") or {}).get("open_sfx") or ""),

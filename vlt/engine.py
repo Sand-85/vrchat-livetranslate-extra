@@ -18,7 +18,7 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-from .config import AppConfig, Direction
+from .config import AppConfig, Direction, voice_tts_overrides
 from .devices import enumerate_mic_devices, resolve_device_name
 from . import latency as latency, endpoints
 from . import tts
@@ -1206,7 +1206,7 @@ class Engine:
         """
         tts_cfg = self._tts_cfg()
         d = self._cfg.directions.get(self._direction)
-        return dict(
+        kw = dict(
             voice=str(tts_cfg.get("voice") or DEFAULT_TTS_VOICE),
             # 连接复用（默认开）：每段省一次 DNS+TCP+TLS ≈ 500ms；关掉即回到「每次新连接」
             reuse_conn=bool(tts_cfg.get("reuse_conn", True)),
@@ -1227,6 +1227,14 @@ class Engine:
             timeout=float(tts_cfg.get("timeout_s", DEFAULT_TTS_TIMEOUT_S)),
             endpoint=self._tts_endpoint,
         )
+        # 每条音色自己的语速/音高（text_input.tts.voice_params）：切音色时不该把上一条的档带过来。
+        # 没登记的音色 → 空 dict → 沿用全局 speech_rate/pitch（与引入本功能前完全一致）。
+        overrides = voice_tts_overrides(tts_cfg)
+        if "rate" in overrides:
+            kw["speech_rate"] = overrides["rate"]
+        if "pitch" in overrides:
+            kw["pitch"] = overrides["pitch"]
+        return kw
 
     def set_voice_output(self, mode: str) -> bool:
         """运行时切换译音音源：A=realtime（实时模型音色）/ B=tts（打字腿同款音色）。
